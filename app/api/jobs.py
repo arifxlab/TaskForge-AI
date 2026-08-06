@@ -1,58 +1,48 @@
-from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter
-from fastapi import Depends
-from fastapi import HTTPException
-from fastapi import status
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies.services import get_job_service
-from app.schemas.job import JobCreate
-from app.schemas.job import JobResponse
-from app.schemas.job import JobStatusResponse
-from app.services.job_service import JobService
+from app.db.session import get_db
+from app.models.job import Job
+from app.repositories.job_repository import JobRepository
+from app.schemas.job import JobCreate, JobResponse
+from app.workers.tasks import process_job
 
-router = APIRouter(
-    prefix="/jobs",
-    tags=["Jobs"],
-)
+router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
 
-@router.post(
-    "",
-    response_model=JobResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
+@router.post("", response_model=JobResponse)
 async def create_job(
-    request: JobCreate,
-    service: Annotated[JobService, Depends(get_job_service)],
-) -> JobResponse:
-    """
-    Submit a new background job.
-    """
+    payload: JobCreate,
+    db: AsyncSession = Depends(get_db),
+):
+    repository = JobRepository(db)
 
-    job = await service.create_job(request)
+    job = Job(
+        input_text=payload.input_text,
+    )
+
+    await repository.create(job)
+
+    process_job.delay(str(job.id))
 
     return JobResponse.model_validate(job)
 
 
-@router.get(
-    "/{job_id}",
-    response_model=JobStatusResponse,
-)
+@router.get("/{job_id}", response_model=JobResponse)
 async def get_job(
-    job_id: str,
-    service: Annotated[JobService, Depends(get_job_service)],
-) -> JobStatusResponse:
-    """
-    Retrieve job status.
-    """
+    job_id: UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    repository = JobRepository(db)
 
-    job = await service.get_job(job_id)
+    job = await repository.get_by_id(job_id)
 
     if job is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Job not found.",
+            status_code=404,
+            detail="Job not found",
         )
 
-    return JobStatusResponse.model_validate(job)
+    return JobResponse.model_validate(job)

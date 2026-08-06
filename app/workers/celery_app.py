@@ -9,6 +9,7 @@ celery_app = Celery(
     "taskforge_ai",
     broker=REDIS_BROKER_URL,
     backend=REDIS_RESULT_BACKEND,
+    include=["app.workers.tasks"],   # <-- Add this
 )
 
 celery_app.conf.update(
