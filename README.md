@@ -1,254 +1,108 @@
 # TaskForge-AI
 
-TaskForge-AI is an asynchronous AI job processing backend built with FastAPI, PostgreSQL, Redis, Celery, and Google's Gemini API.
+**Asynchronous LLM job processing with FastAPI, Celery, Redis and Gemini.**
 
-Instead of waiting for AI responses during an HTTP request, clients submit a job which is processed asynchronously by a Celery worker. The client can later retrieve the generated result using the job ID.
+LLM calls are slow and sometimes fail, which makes them a poor fit for a request/response cycle. TaskForge-AI accepts a prompt, returns a job ID straight away, and runs the model call in a background worker. The client polls for the result.
 
-This project demonstrates production-style backend architecture including clean layering, repository pattern, asynchronous processing, background workers, dependency injection, and database persistence.
+**Stack:** Python 3.11 · FastAPI · PostgreSQL 17 · SQLAlchemy 2 (async) · Alembic · Celery · Redis · Google Gemini · Docker Compose
 
----
+## How it works
 
-# Features
-
-- FastAPI REST API
-- PostgreSQL database
-- SQLAlchemy Async ORM
-- Celery background workers
-- Redis broker & result backend
-- Google Gemini AI integration
-- Repository Pattern
-- Service Layer Architecture
-- Async job processing
-- Docker Compose support
-- OpenAPI / Swagger documentation
-
----
-
-# Tech Stack
-
-| Layer | Technology |
-|--------|------------|
-| Language | Python 3.11 |
-| API | FastAPI |
-| ORM | SQLAlchemy 2.x Async |
-| Database | PostgreSQL |
-| Background Jobs | Celery |
-| Broker | Redis |
-| AI Provider | Google Gemini |
-| Validation | Pydantic v2 |
-| Migrations | Alembic |
-| Containerization | Docker Compose |
-
----
-
-# Project Structure
-
-```
-app/
-├── ai/
-├── api/
-├── core/
-├── db/
-├── enums/
-├── models/
-├── repositories/
-├── schemas/
-├── services/
-├── workers/
-├── main.py
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as FastAPI
+    participant D as PostgreSQL
+    participant Q as Redis
+    participant W as Celery worker
+    participant G as Gemini
+    C->>A: POST /jobs
+    A->>D: Save job (PENDING)
+    A->>Q: Queue job ID
+    A-->>C: Job ID
+    Q->>W: Deliver task
+    W->>D: PROCESSING
+    W->>G: Generate content
+    G-->>W: Text or error
+    W->>D: SUCCESS + output, or FAILED + error
+    C->>A: GET /jobs/{id}
+    A-->>C: Status and result
 ```
 
----
+- **PostgreSQL is the source of truth.** Only the job ID goes through the queue; the prompt, status, output and error live in the database.
+- **Failures are visible.** If the provider raises an error, the job becomes `FAILED` and keeps the message.
+- **The provider sits behind an interface.** `BaseAIProvider` defines the contract and `GeminiProvider` implements it.
 
-# Architecture
+## API
 
-Client
-
-↓
-
-FastAPI API
-
-↓
-
-PostgreSQL (stores job)
-
-↓
-
-Celery Queue
-
-↓
-
-Redis Broker
-
-↓
-
-Celery Worker
-
-↓
-
-Gemini API
-
-↓
-
-Update Database
-
-↓
-
-Client retrieves completed result
-
----
-
-# Running the Project
-
-## Clone
+| Method | Route | Purpose |
+|---|---|---|
+| `POST` | `/jobs` | Create a job |
+| `GET` | `/jobs/{job_id}` | Get status, output or error; `404` if unknown |
+| `GET` | `/health` | Health check |
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/TaskForge-AI.git
+curl -X POST http://127.0.0.1:8000/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"input_text": "Explain the Repository Pattern."}'
+```
 
+A job moves through `PENDING`, `PROCESSING`, then `SUCCESS` or `FAILED`.
+
+## Run it locally
+
+You need Python 3.11+, Docker, and a [Gemini API key](https://aistudio.google.com/apikey).
+
+```bash
+git clone https://github.com/arifxlab/TaskForge-AI.git
 cd TaskForge-AI
-```
 
-## Install
-
-```bash
 python -m venv .venv
-
-.venv\Scripts\activate
-
+source .venv/bin/activate          # Windows: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-```
 
-## Environment
-
-Create
-
-```
-.env
-```
-
-Example
-
-```env
-APP_NAME=TaskForge-AI
-APP_VERSION=0.1.0
-DEBUG=True
-
-POSTGRES_USER=taskforge
-POSTGRES_PASSWORD=taskforge
-POSTGRES_DB=taskforge
-
-DATABASE_URL=postgresql+asyncpg://taskforge:taskforge@localhost:5432/taskforge
-
-REDIS_URL=redis://localhost:6379/0
-
-GOOGLE_API_KEY=YOUR_API_KEY
-```
-
----
-
-## Start Services
-
-```bash
+cp .env.example .env               # then set GOOGLE_API_KEY
 docker compose up -d
-```
-
----
-
-## Database Migration
-
-```bash
 alembic upgrade head
-```
-
----
-
-## Run FastAPI
-
-```bash
 uvicorn app.main:app --reload
 ```
 
----
-
-## Start Celery
-
-Windows
+In a second terminal, start the worker:
 
 ```bash
-celery -A app.workers.celery_app worker --pool=solo --loglevel=info
+celery -A app.workers.celery_app worker --loglevel=info   # Windows: add --pool=solo
 ```
 
-Linux / macOS
+API docs are at <http://127.0.0.1:8000/docs>. All settings are listed in [.env.example](.env.example).
 
-```bash
-celery -A app.workers.celery_app worker --loglevel=info
+## Project layout
+
+```text
+app/
+├── ai/             Provider interface and Gemini implementation
+├── api/            HTTP routes
+├── core/           Settings and JSON logging
+├── models/         SQLAlchemy models
+├── repositories/   Database access
+├── services/       Job processing logic
+└── workers/        Celery app and tasks
 ```
 
----
+## Status
 
-# API Endpoints
+The full job flow works. These parts are not done yet:
 
-## Create Job
+- **No automated tests.** The `test_*.py` files in the root are manual scripts that call the live Gemini API.
+- **No retries.** A failed job stays failed. The `retry_count` and `idempotency_key` columns exist but are unused.
+- **No authentication or rate limiting**, so do not expose the API publicly.
+- Raw provider errors are returned to the client in `error_message`.
 
-```
-POST /jobs
-```
+December 2026 check in a Linux container: migration, API, queue and worker ran end to end, and an invalid API key correctly produced a `FAILED` job.
 
-Request
+## More detail
 
-```json
-{
-  "input_text": "Explain the Repository Pattern."
-}
-```
+[Architecture](docs/ARCHITECTURE.md) · [API screenshots](docs/API_SCREENSHOTS.md) · [Build log](docs/BUILD_LOG.md) · [Reflection](docs/REFLECTION.md)
 
-Returns
+## License
 
-- Job ID
-- Status
-
----
-
-## Get Job
-
-```
-GET /jobs/{job_id}
-```
-
-Returns
-
-- Status
-- AI Response
-- Error Message (if any)
-
----
-
-# Example Workflow
-
-1. Client submits text
-2. Job stored in PostgreSQL
-3. Celery queues task
-4. Worker processes request
-5. Gemini generates response
-6. Database updated
-7. Client retrieves completed job
-
----
-
-# Future Improvements
-
-- Retry mechanism
-- Idempotency support
-- Multiple AI providers
-- Authentication
-- Rate limiting
-- Monitoring
-- Metrics
-- Unit testing
-- CI/CD pipeline
-
----
-
-# License
-
-MIT License
+[MIT](LICENSE)
